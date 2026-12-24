@@ -21,7 +21,7 @@ Each module (`product`, `quote`, `policy`, `payment`, `claim`, `document`, `frau
 
 ## Run it locally (Linux, Docker Compose)
 
-The stack is six containers: the API (`app`), PostgreSQL (`db`), Kafka (`kafka`), RustFS object storage (`s3`), Mailpit (`mailpit`) and a mock OAuth server (`oauth`). There is no web frontend; theLedger is a JSON API.
+The stack is six containers: the API (`app`), PostgreSQL (`db`), Kafka (`kafka`), RustFS object storage (`s3`), Mailpit (`mailpit`) and a mock OAuth server (`oauth`). The compose stack serves the JSON API only; the optional web app in `frontend/` runs separately (see [Web frontend](#web-frontend)).
 
 ### 1. Prerequisites
 
@@ -172,6 +172,63 @@ Then start fresh with `./scripts/up.sh`. Keep `compose.env` unless you also ran 
 ```
 
 `bench.sh` prints rough local numbers (`POLICIES=200 QUERIES=300` by default). The demo publishes a `health-demo` product with no waiting period, because the seeded products have 15 and 30 day waiting periods and a freshly bound policy could never settle straight through. It then quotes and binds, replays the bind, endorses the sum insured from tomorrow and reads it back across valid and recorded time, files a claim, uploads its bill to object storage, sees it settle, checks the emails in Mailpit, and runs renewals for the date the new policy falls due.
+
+## Web frontend
+
+`frontend/` is a separate React + TypeScript app (Vite, Tailwind CSS, shadcn/ui, React Router, TanStack Query). It uses only the existing API endpoints and holds no business data of its own; every permission is still checked by the API.
+
+### Run it
+
+Needs Node.js 20.19+ or 22.12+ (for Vite) and the compose stack running (`./scripts/up.sh`).
+
+```bash
+cd frontend
+```
+```bash
+npm install
+```
+```bash
+npm run dev
+```
+
+Open http://127.0.0.1:5173. Docker Compose needs no changes: the Vite dev server forwards requests to the published ports, because the API has no CORS configuration and the object store sends no CORS headers.
+
+| Browser path | Forwarded to | Why |
+| --- | --- | --- |
+| `/v1`, `/actuator` | `http://127.0.0.1:8940` | The API |
+| `/oauth/...` | `http://127.0.0.1:8941/...` with `Host: oauth:8080` | Tokens must carry the issuer the API accepts |
+| `/s3/...` | `http://127.0.0.1:8943/...` | Presigned claim-document uploads; path, query and host are kept, so the signature stays valid |
+
+Point it at other ports with `THELEDGER_API`, `THELEDGER_OAUTH` or `THELEDGER_STORAGE`, e.g. `THELEDGER_API=http://127.0.0.1:9000 npm run dev`. Other scripts: `npm run build` (type-check and production build into `frontend/dist`), `npm run lint`.
+
+### Signing in
+
+The login screen asks for an identity and gets a token from the mock OAuth server (client-credentials grant, `client_id` = identity, no password or secret). The app shows whatever role `/v1/me` reports: `manager@demo.example.test` is a manager by default, and any other identity is a customer until a manager assigns a staff role on the Staff page. The token is kept in `sessionStorage` and dropped when it expires or the API answers 401. This sign-in only suits the local mock identity provider; a real deployment needs an authorization-code + PKCE login against a real identity provider.
+
+### Pages
+
+| Page | Backed by |
+| --- | --- |
+| Dashboard | `/v1/policies`, `/v1/claims`, payments per policy, `/v1/products` |
+| Policies, policy detail | `/v1/policies`, `/v1/policies/{id}?validAt=&asOf=` (cover as of any date), `/history`, `/endorsements` (with `If-Match`), `/payments`, `/renewals`, `/schedule` |
+| New quote, quote | `/v1/products/{id}` (the form is generated from the rating table), `/v1/quotes`, `/v1/quotes/{id}/bind` |
+| Claims, file a claim, claim detail | `/v1/claims`, FNOL with presigned uploads, triage, assess, approve, settle |
+| Products | `/v1/products`, product versions; managers can publish a new version |
+| Payments & receipts | Payments per policy, `/v1/payments/{id}/receipt` (PDF) |
+| Documents | Policy schedules, receipts, claim documents |
+| Reports (assessors, managers) | Claims analytics from `/v1/claims`, counters from `/actuator/prometheus`, `/v1/renewals/run` (managers) |
+| Staff & roles (managers) | `/v1/staff` |
+
+Writes send an `Idempotency-Key`, so a double click replays instead of repeating a charge.
+
+### What the API doesn't offer, so the app doesn't show it
+
+- **Invoices.** The API issues receipts after payment, not invoices; the app has Payments & receipts instead.
+- **Organisation-wide policy or payment lists.** `/v1/policies` returns only policies the caller holds or sold, and payments are listed per policy. Customers and agents get a full ledger; assessors and managers open other policies by id or from a claim.
+- **Quote list and renewal-run history.** Quotes can only be fetched by id, and past renewal runs only by running the same date again (which replays it).
+- **All-time reporting.** Claim lists are capped at the newest 200, so the reports describe that sample; Prometheus counters reset when the API restarts.
+- **Customer accounts.** Users live in the identity provider; the API only manages staff roles.
+- **Adding documents after filing.** A claim's documents are declared when it is filed; failed uploads can be retried from the claim.
 
 ## Tests
 
