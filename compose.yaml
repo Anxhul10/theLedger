@@ -6,6 +6,7 @@ name: theLedger
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: theLedger
       POSTGRES_USER: theLedger
@@ -19,6 +20,7 @@ services:
 
   kafka:
     image: apache/kafka:3.8.0
+    restart: unless-stopped
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -32,6 +34,9 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_HEAP_OPTS: -Xmx384m -Xms384m
+      # The image defaults log.dirs to /tmp/kraft-combined-logs, outside the volume below; point it at the volume
+      # so unconsumed events and consumer offsets survive the container being recreated.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
       interval: 5s
@@ -43,6 +48,7 @@ services:
   # RustFS, an S3-compatible object store, standing in for S3.
   s3:
     image: rustfs/rustfs:1.0.4
+    restart: unless-stopped
     environment:
       RUSTFS_ACCESS_KEY: ${theLedger_S3_ACCESS_KEY:?set theLedger_S3_ACCESS_KEY}
       RUSTFS_SECRET_KEY: ${theLedger_S3_SECRET_KEY:?set theLedger_S3_SECRET_KEY}
@@ -57,12 +63,14 @@ services:
 
   mailpit:
     image: axllent/mailpit:latest
+    restart: unless-stopped
     ports:
       - "127.0.0.1:8942:8025"
 
   # Stand-in identity provider: any client_id becomes the token subject. Demo only.
   oauth:
     image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    restart: unless-stopped
     environment:
       SERVER_PORT: 8080
     ports:
@@ -70,7 +78,11 @@ services:
 
   app:
     build: .
-    image: theLedger:local
+    # Image references must be lowercase.
+    image: theledger:local
+    restart: unless-stopped
+    # server.shutdown=graceful waits up to 30s for in-flight requests; Docker's default 10s would SIGKILL first.
+    stop_grace_period: 45s
     depends_on:
       db: { condition: service_healthy }
       kafka: { condition: service_healthy }
@@ -82,10 +94,12 @@ services:
       theLedger_DB_URL: jdbc:postgresql://db:5432/theLedger
       theLedger_DB_PASSWORD: ${theLedger_DB_PASSWORD}
       theLedger_KAFKA: kafka:9092
-      theLedger_SMTP_HOST: mailpit
-      theLedger_ISSUER: http://oauth:8080/theLedger
+      theLedger_SMTP_HOST: ${theLedger_SMTP_HOST:-mailpit}
+      theLedger_SMTP_PORT: ${theLedger_SMTP_PORT:-1025}
+      theLedger_MAIL_FROM: ${theLedger_MAIL_FROM:-claims@theLedger.example.test}
+      theLedger_ISSUER: ${theLedger_ISSUER:-http://oauth:8080/theLedger}
       theLedger_S3_ENDPOINT: http://s3:9000
-      theLedger_S3_PUBLIC_ENDPOINT: http://127.0.0.1:8943
+      theLedger_S3_PUBLIC_ENDPOINT: ${theLedger_S3_PUBLIC_ENDPOINT:-http://127.0.0.1:8943}
       theLedger_S3_ACCESS_KEY: ${theLedger_S3_ACCESS_KEY}
       theLedger_S3_SECRET_KEY: ${theLedger_S3_SECRET_KEY}
       theLedger_PARTY_HMAC_KEY: ${theLedger_PARTY_HMAC_KEY:?set theLedger_PARTY_HMAC_KEY}
@@ -93,6 +107,14 @@ services:
       theLedger_QUOTES_PER_MINUTE: ${theLedger_QUOTES_PER_MINUTE:-30}
       theLedger_QUOTES_BURST: ${theLedger_QUOTES_BURST:-10}
       JAVA_TOOL_OPTIONS: -Xmx640m -XX:+ExitOnOutOfMemoryError
+    # Same check as the Dockerfile HEALTHCHECK, declared here too because OCI-format builds (e.g. Podman) drop it
+    # and up.sh --wait needs it to know the app is ready.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8940/actuator/health/readiness | grep -q UP"]
+      interval: 5s
+      timeout: 3s
+      start_period: 90s
+      retries: 12
     ports:
       - "127.0.0.1:8940:8940"
 

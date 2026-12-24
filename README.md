@@ -24,10 +24,10 @@ Each module (`product`, `quote`, `policy`, `payment`, `claim`, `document`, `frau
 Needs Docker with Compose v2, `curl`, `jq` and `openssl`.
 
 ```bash
-./scripts/up.sh          # builds the image, writes random secrets to ~/.config/theledger/compose.env, starts the stack
+./scripts/up.sh          # builds the image, writes random secrets to ~/.config/theLedger/compose.env, starts the stack
 ./scripts/demo.sh        # end-to-end walk-through with assertions
 ./scripts/bench.sh       # rough local numbers (POLICIES=200 QUERIES=300 by default)
-docker compose --env-file ~/.config/theledger/compose.env down -v
+docker compose --env-file ~/.config/theLedger/compose.env down -v
 ```
 
 Ports, all bound to 127.0.0.1: app 8940, mock OAuth server 8941, Mailpit UI 8942, object storage 8943.

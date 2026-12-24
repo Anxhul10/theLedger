@@ -5,7 +5,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.time.Duration;
 import java.util.List;
 
-@ConfigurationProperties("theLedger")
+// Prefixes must be canonical (lowercase kebab-case); relaxed binding still matches the "theLedger:" keys in application.yml.
+@ConfigurationProperties("theledger")
 public record theLedgerProperties(
         Security security,
         Storage storage,

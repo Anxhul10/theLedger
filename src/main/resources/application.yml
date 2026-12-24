@@ -67,7 +67,8 @@ theLedger:
     endpoint: ${theLedger_S3_ENDPOINT:http://localhost:9000}
     public-endpoint: ${theLedger_S3_PUBLIC_ENDPOINT:${theLedger_S3_ENDPOINT:http://localhost:9000}}
     region: ${theLedger_S3_REGION:us-east-1}
-    bucket: ${theLedger_S3_BUCKET:theLedger}
+    # S3 bucket names must be lowercase; "theLedger" is rejected with 400 by S3 and RustFS.
+    bucket: ${theLedger_S3_BUCKET:theledger}
     access-key: ${theLedger_S3_ACCESS_KEY:}
     secret-key: ${theLedger_S3_SECRET_KEY:}
     presign-ttl: ${theLedger_PRESIGN_TTL:PT5M}
