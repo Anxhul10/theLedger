@@ -19,22 +19,159 @@ Java 21, Spring Boot 3.5, PostgreSQL, Kafka, S3-compatible object storage, Sprin
 
 Each module (`product`, `quote`, `policy`, `payment`, `claim`, `document`, `fraud`, `renewal`, `notification`, `outbox`, `idempotency`, `staff`) is split into `domain`, `application` and `adapter` packages. ArchUnit tests keep the domain free of Spring and JDBC, and stop modules reaching into each other's adapters.
 
-## Run it
+## Run it locally (Linux, Docker Compose)
 
-Needs Docker with Compose v2, `curl`, `jq` and `openssl`.
+The stack is six containers: the API (`app`), PostgreSQL (`db`), Kafka (`kafka`), RustFS object storage (`s3`), Mailpit (`mailpit`) and a mock OAuth server (`oauth`). There is no web frontend; theLedger is a JSON API.
+
+### 1. Prerequisites
+
+- Docker Engine with the Compose v2 plugin (`docker compose version` should print v2 or later). Your user must be able to run `docker` without `sudo`, or run every command below with `sudo`.
+- `git`, `curl`, `jq` and `openssl`.
+- About 4 GB of free RAM and ports 8940–8943 free on 127.0.0.1.
+
+### 2. Clone the repository
 
 ```bash
-./scripts/up.sh          # builds the image, writes random secrets to ~/.config/theLedger/compose.env, starts the stack
-./scripts/demo.sh        # end-to-end walk-through with assertions
-./scripts/bench.sh       # rough local numbers (POLICIES=200 QUERIES=300 by default)
-docker compose --env-file ~/.config/theLedger/compose.env down -v
+git clone git@github.com:Anxhul10/theLedger.git
+```
+```bash
+cd theLedger
 ```
 
-Ports, all bound to 127.0.0.1: app 8940, mock OAuth server 8941, Mailpit UI 8942, object storage 8943.
+### 3. Environment variables
 
-Tokens come from the mock OAuth server; `scripts/lib.sh` shows how. `manager@demo.example.test` is bootstrapped as a manager.
+You don't need to create a `.env` file. On its first run `./scripts/up.sh` writes four random secrets (database password, object storage keys, the HMAC key for fraud signals) to `~/.config/theLedger/compose.env` with mode 600, outside the repository. Later runs reuse that file.
 
-The demo publishes a `health-demo` product with no waiting period, because the seeded products have 15 and 30 day waiting periods and a freshly bound policy could never settle straight through. It then quotes and binds, replays the bind, endorses the sum insured from tomorrow and reads it back across valid and recorded time, files a claim, uploads its bill to object storage, sees it settle, checks the emails in Mailpit, and runs renewals for the date the new policy falls due.
+Every `docker compose` command needs that file, because `compose.yaml` refuses to run without the secrets. Set this in each new terminal:
+
+```bash
+export ENV_FILE=~/.config/theLedger/compose.env
+```
+
+Optional settings can be added to the same file, one `NAME=value` per line, and take effect on the next `./scripts/up.sh`:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `theLedger_BOOTSTRAP_MANAGERS` | `manager@demo.example.test` | Token subjects made managers at startup |
+| `theLedger_QUOTES_PER_MINUTE`, `theLedger_QUOTES_BURST` | `30`, `10` | Quote rate limit per caller |
+
+To keep the secrets somewhere else, set `theLedger_ENV_FILE=/path/to/file` before running `./scripts/up.sh`, and use that path as `ENV_FILE`.
+
+### 4. Build and start
+
+```bash
+./scripts/up.sh
+```
+
+This builds the `theledger:local` image if it doesn't exist, starts all six containers, and waits until they are healthy (up to 300 seconds; for a slow machine use `WAIT=600 ./scripts/up.sh`). The first build downloads every Maven dependency and can take around 10 minutes.
+
+`docker compose up` does not rebuild an image that already exists. After changing the code, rebuild and restart with:
+
+```bash
+./scripts/up.sh --build
+```
+
+### 5. Check that everything is healthy
+
+```bash
+docker compose --env-file "$ENV_FILE" ps
+```
+
+Every service should show `Up`, and all except `oauth` (which has no health check) should also show `(healthy)`. Then ask the API itself:
+
+```bash
+curl -s http://127.0.0.1:8940/actuator/health/readiness
+```
+
+It should print `{"status":"UP"}`. For a full walk-through with assertions, run `./scripts/demo.sh` (it ends with `demo passed`).
+
+### 6. Local URLs and ports
+
+Everything is bound to 127.0.0.1, so it is reachable only from this machine. PostgreSQL and Kafka are not published to the host.
+
+| Service | URL | Notes |
+| --- | --- | --- |
+| API | http://127.0.0.1:8940 | `/v1/...` needs a bearer token; `/actuator/health` and `/actuator/prometheus` are open |
+| Mock OAuth server | http://127.0.0.1:8941 | Issues demo tokens; any `client_id` becomes the token subject |
+| Mailpit inbox | http://127.0.0.1:8942 | Web UI showing every email the app sends |
+| Object storage (S3 API) | http://127.0.0.1:8943 | Target of presigned upload and download links; not a web page |
+
+To call the API, get a token for the bootstrapped manager and use it. The `Host: oauth:8080` header is required: the app only accepts tokens whose issuer is its in-network name `http://oauth:8080/theLedger`.
+
+```bash
+TOKEN=$(curl -sf -H "Host: oauth:8080" -d grant_type=client_credentials -d client_id=manager@demo.example.test -d client_secret=unused -d scope=theLedger http://127.0.0.1:8941/theLedger/token | jq -r .access_token)
+```
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8940/v1/me
+```
+
+The second command prints the subject and `"role":"MANAGER"`. Any other `client_id` gives you a customer. `scripts/lib.sh` has more helpers.
+
+### 7. Logs, stopping and restarting
+
+Follow the API's logs (Ctrl+C to stop following); leave off `app` to see every service:
+
+```bash
+docker compose --env-file "$ENV_FILE" logs -f app
+```
+
+Stop the containers and keep them:
+
+```bash
+docker compose --env-file "$ENV_FILE" stop
+```
+
+Start them again (also brings back anything that is missing):
+
+```bash
+./scripts/up.sh
+```
+
+Restart only the API:
+
+```bash
+docker compose --env-file "$ENV_FILE" restart app
+```
+
+Remove the containers and network. Your data stays in Docker volumes and comes back on the next `./scripts/up.sh`:
+
+```bash
+docker compose --env-file "$ENV_FILE" down
+```
+
+Containers use `restart: unless-stopped`, so a running stack comes back after a crash or reboot; a stack you stopped stays stopped.
+
+### 8. Reset everything
+
+> **Warning: this permanently deletes all local data**: the database (policies, claims, payments, staff), Kafka's events, and every uploaded document. It cannot be undone.
+
+```bash
+docker compose --env-file "$ENV_FILE" down -v
+```
+
+Then start fresh with `./scripts/up.sh`. Keep `compose.env` unless you also ran `down -v`: the database password is fixed when its volume is first created, so new secrets with an old volume will not work.
+
+### 9. Troubleshooting
+
+- **`required variable theLedger_... is missing a value`**: the `docker compose` command was run without `--env-file "$ENV_FILE"`, or `ENV_FILE` isn't set in this terminal.
+- **`permission denied ... docker.sock`**: your user can't reach Docker. Add it to the `docker` group (`sudo usermod -aG docker $USER`, then log out and in) or use `sudo`.
+- **`address already in use` / port is already allocated**: something else uses 8940–8943. Find it with `ss -ltnp | grep 894` and stop it.
+- **`up.sh` times out or `app` is `unhealthy`**: read `docker compose --env-file "$ENV_FILE" logs app`. On a slow machine retry with `WAIT=600 ./scripts/up.sh`. Containers killed with exit code 137 usually mean the machine ran out of memory.
+- **`password authentication failed for user "theLedger"`** in the app logs: `compose.env` was recreated while the old database volume was kept. Restore the old file, or reset with `down -v` (deletes all data, see step 8).
+- **Code changes don't show up**: the old image is still in use; run `./scripts/up.sh --build`.
+- **API returns 401 with a token**: the token was requested without `-H "Host: oauth:8080"`, so its issuer doesn't match. Tokens also expire; fetch a new one.
+- **`repository name must be lowercase`**: you are on an old checkout that tagged the image `theLedger:local`. Pull the latest code.
+
+### Demo and benchmark
+
+```bash
+./scripts/demo.sh
+```
+```bash
+./scripts/bench.sh
+```
+
+`bench.sh` prints rough local numbers (`POLICIES=200 QUERIES=300` by default). The demo publishes a `health-demo` product with no waiting period, because the seeded products have 15 and 30 day waiting periods and a freshly bound policy could never settle straight through. It then quotes and binds, replays the bind, endorses the sum insured from tomorrow and reads it back across valid and recorded time, files a claim, uploads its bill to object storage, sees it settle, checks the emails in Mailpit, and runs renewals for the date the new policy falls due.
 
 ## Tests
 
