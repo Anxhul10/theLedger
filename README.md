@@ -4,12 +4,14 @@ An insurance policy and claims backend I built to practise the parts of insuranc
 
 Java 21, Spring Boot 3.5, PostgreSQL, Kafka, S3-compatible object storage, Spring Batch. All data in this repo is synthetic; every email address ends in `example.test`.
 
+**Showing this project to someone?** [DEMO.md](DEMO.md) explains the problem it solves and gives a step-by-step demo script (terminal, web app and code tour).
+
 ## What it does
 
-- **Products and rating.** Managers publish versioned products (health and motor) as JSON: coverages, riders, a rating table and claim rules. A quote stores the product version it was rated against plus a step-by-step premium breakdown (`base`, `age`, `members`, `region`, riders, `tax`), so a quote can always be re-explained later.
+- **Products and rating.** Managers publish versioned products (health and motor) as JSON: coverages, riders, a rating table and claim rules. A quote stores the product version it was rated against plus a step-by-step premium breakdown (for health: `base`, `age`, `members`, `region`, riders, `tax`; motor uses engine size, fuel, vehicle age and a no-claim bonus), so a quote can always be re-explained later.
 - **Bind and pay.** Binding a quote charges a (fake) payment gateway and issues the policy in one request, guarded by an `Idempotency-Key`. A retried bind returns the stored response with `Idempotent-Replayed: true` and never charges twice. Receipts and a policy schedule are rendered as PDFs.
 - **Bitemporal policies.** Every endorsement appends a new version with a valid-time range and a recorded-at time. `GET /v1/policies/{id}?validAt=…&asOf=…` answers both "what cover applies on this date" and "what did we believe on that date". Endorsements charge or refund the pro-rata premium difference and use `If-Match` for optimistic concurrency (412 on a stale version).
-- **Claims.** FNOL returns presigned S3 upload URLs for the documents the claim needs. When the last document is uploaded the claim is triaged by pure rules (waiting period, report delay, straight-through limit, coverage limit and deductible, prior claims, document count, fraud score). Claims that pass everything settle straight through; the rest go to an assessor, and amounts over an assessor's authority need a manager's sign-off as well. Payouts are keyed by claim, so a settlement can't be paid twice.
+- **Claims.** FNOL returns presigned S3 upload URLs for the documents the claim needs. When the last document is uploaded the claim is triaged by pure rules (waiting period, report delay, straight-through limit, coverage limit and deductible, prior claims, document count, fraud score). Claims that pass everything settle straight through; the rest go to an assessor, amounts over an assessor's authority need a manager's sign-off, and amounts over a manager's authority need two different managers. Payouts are keyed by claim, so a settlement can't be paid twice.
 - **Fraud signals.** Party details on a claim (phone, bank account, device, garage, hospital) are stored only as HMACs. A union-find graph links holders who share a personal identifier; a shared garage or hospital is only a weak, weighted signal. The score and its reasons feed triage.
 - **Renewals.** A partitioned Spring Batch job per business date lapses unpaid policies past grace, renews autopay policies at the current product version's rate, marks the rest payment-due, and sends reminders. Running the same date twice returns the first run (`replayed: true`).
 - **Events and email.** State changes go into a transactional outbox, are relayed to Kafka, and a consumer sends emails (issued, changed, claim paid, renewed, reminders) with a processed-event table to skip duplicates.
@@ -17,7 +19,7 @@ Java 21, Spring Boot 3.5, PostgreSQL, Kafka, S3-compatible object storage, Sprin
 
 ## Layout
 
-Each module (`product`, `quote`, `policy`, `payment`, `claim`, `document`, `fraud`, `renewal`, `notification`, `outbox`, `idempotency`, `staff`) is split into `domain`, `application` and `adapter` packages. ArchUnit tests keep the domain free of Spring and JDBC, and stop modules reaching into each other's adapters.
+Each module (`product`, `quote`, `policy`, `payment`, `claim`, `document`, `fraud`, `renewal`, `notification`, `outbox`, `idempotency`, `staff`) is split into `application` and `adapter` packages, plus a `domain` package for the modules with business rules of their own (`product`, `quote`, `policy`, `payment`, `claim`, `fraud`). ArchUnit tests keep the domain free of Spring, JDBC and other frameworks, and keep application services away from adapters and infrastructure (S3, Kafka, JDBC, PDF, Batch), so they only talk to ports.
 
 ## Run it locally (Linux, Docker Compose)
 
@@ -32,7 +34,7 @@ The stack is six containers: the API (`app`), PostgreSQL (`db`), Kafka (`kafka`)
 ### 2. Clone the repository
 
 ```bash
-git clone git@github.com:Anxhul10/theLedger.git
+git clone https://github.com/Anxhul10/theLedger.git
 ```
 ```bash
 cd theLedger
@@ -224,7 +226,7 @@ Writes send an `Idempotency-Key`, so a double click replays instead of repeating
 ### What the API doesn't offer, so the app doesn't show it
 
 - **Invoices.** The API issues receipts after payment, not invoices; the app has Payments & receipts instead.
-- **Organisation-wide policy or payment lists.** `/v1/policies` returns only policies the caller holds or sold, and payments are listed per policy. Customers and agents get a full ledger; assessors and managers open other policies by id or from a claim.
+- **Organisation-wide policy or payment lists.** `/v1/policies` returns only policies the caller holds or sold, and payments are listed per policy. Customers and agents see their newest 200 policies; assessors and managers open other policies by id or from a claim.
 - **Quote list and renewal-run history.** Quotes can only be fetched by id, and past renewal runs only by running the same date again (which replays it).
 - **All-time reporting.** Claim lists are capped at the newest 200, so the reports describe that sample; Prometheus counters reset when the API restarts.
 - **Customer accounts.** Users live in the identity provider; the API only manages staff roles.
@@ -236,7 +238,7 @@ Writes send an `Idempotency-Key`, so a double click replays instead of repeating
 mvn verify
 ```
 
-43 unit and architecture tests and 29 integration tests. The integration tests use Testcontainers (PostgreSQL, Kafka, the S3 server, Mailpit, a mock OAuth server) and cover concurrent binds and endorsements on one policy, idempotent replays and conflicting reuse of a key, double settlement attempts, renewal reruns and partitions, the outbox relay, duplicate Kafka deliveries, access rules and the rate limiter.
+43 unit and architecture tests and 29 integration tests. CI runs them, then builds and scans the Docker image, smoke-tests the Compose stack with `demo.sh` and `bench.sh`, and lints and builds the frontend. The integration tests use Testcontainers (PostgreSQL, Kafka, the S3 server, Mailpit, a mock OAuth server) and cover concurrent binds and endorsements on one policy, idempotent replays and conflicting reuse of a key, double settlement attempts, renewal reruns and partitions, the outbox relay, duplicate Kafka deliveries, access rules and the rate limiter.
 
 ## Numbers
 
@@ -257,7 +259,7 @@ Things I know about and haven't fixed:
 - The quote rate limiter is in memory, so each instance has its own budget.
 - The endorsement refund is issued after the endorsement commits. If the refund call fails, the endorsement stands and the refund has to be retried by hand; there is no retry job.
 - The fake payment gateway keeps its idempotency memo in memory; a real gateway would hold that state.
-- The fraud graph is per instance and rebuilt on a timer from the database, not updated from events, so a brand-new shared party can be missed until the next rebuild.
+- The fraud graph is held in memory per instance. Each instance adds its own claims straight away, but claims taken by other instances only arrive with the next rebuild from the database (every 10 minutes by default), so with several instances a brand-new shared party can be missed until then.
 - Replaying an FNOL returns the original upload URLs, which may have expired; clients should request fresh ones from `/documents/{id}/upload-url`.
 - Replaying an approval that escalated to a manager returns 200 rather than the original 202.
 - `POST /v1/renewals/run` runs the job on the request thread. Fine for a demo; a real deployment would launch it asynchronously and poll.
