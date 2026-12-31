@@ -9,6 +9,13 @@ import { Label } from '@/components/ui/label'
 import { errorMessage } from '@/components/states'
 import { useAuth } from '@/lib/auth'
 
+// One-click identities for showing the app. The manager is made a manager by the compose stack; any other
+// identity signs in as a new customer.
+const DEMO_IDENTITIES = [
+  { label: 'Manager: approve claims, staff, reports, renewals', subject: 'manager@demo.example.test' },
+  { label: 'Customer: quote, buy and claim', subject: 'customer1@demo.example.test' },
+]
+
 export function LoginPage() {
   const { session, login } = useAuth()
   const navigate = useNavigate()
@@ -20,19 +27,23 @@ export function LoginPage() {
   const from = (location.state as { from?: string } | null)?.from ?? '/'
   if (session) return <Navigate to={from} replace />
 
-  async function submit(e: FormEvent) {
-    e.preventDefault()
-    if (!subject.trim()) return
+  async function signIn(who: string) {
+    if (!who.trim()) return
     setPending(true)
     setError(null)
     try {
-      await login(subject)
+      await login(who)
       navigate(from, { replace: true })
     } catch (err) {
       setError(err)
     } finally {
       setPending(false)
     }
+  }
+
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    void signIn(subject)
   }
 
   return (
@@ -72,6 +83,24 @@ export function LoginPage() {
                 {pending && <Loader2 className="animate-spin" />} Sign in
               </Button>
             </form>
+            <div className="mt-6 space-y-2 border-t pt-4">
+              <p className="text-xs text-muted-foreground">Or try the demo as</p>
+              {DEMO_IDENTITIES.map((d) => (
+                <Button
+                  key={d.subject}
+                  type="button"
+                  variant="outline"
+                  className="h-auto w-full justify-start py-2 text-left"
+                  disabled={pending}
+                  onClick={() => void signIn(d.subject)}
+                >
+                  <span className="flex flex-col items-start">
+                    <span className="font-medium">{d.label}</span>
+                    <span className="text-xs font-normal text-muted-foreground">{d.subject}</span>
+                  </span>
+                </Button>
+              ))}
+            </div>
           </CardContent>
         </Card>
         <Alert>
