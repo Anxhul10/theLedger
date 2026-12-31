@@ -1,0 +1,42 @@
+# Serves the built frontend and forwards to the compose stack on the same machine, the same way the Vite dev
+# proxy does (see frontend/vite.config.ts). The stack's ports stay bound to 127.0.0.1; only Caddy is public.
+#
+# SITE_ADDRESS picks how it is served:
+#   unset                      plain HTTP on port 80
+#   :8080                      plain HTTP on 8080 (Codespaces, or behind a tunnel)
+#   20-40-60-80.sslip.io       HTTPS with a free Let's Encrypt certificate (ports 80 and 443 must be open)
+
+{$SITE_ADDRESS::80} {
+	encode gzip
+
+	handle /v1/* {
+		reverse_proxy 127.0.0.1:8940
+	}
+
+	handle /actuator/* {
+		reverse_proxy 127.0.0.1:8940
+	}
+
+	# The API only accepts tokens whose issuer is http://oauth:8080/theLedger. The mock token server builds the
+	# issuer from the Host header and the forwarded scheme, so send both as the API expects, even over HTTPS.
+	handle_path /oauth/* {
+		reverse_proxy 127.0.0.1:8941 {
+			header_up Host oauth:8080
+			header_up X-Forwarded-Proto http
+			header_up -X-Forwarded-Host
+		}
+	}
+
+	# Presigned upload links are signed for 127.0.0.1:8943; sending that host keeps the signature valid.
+	handle_path /s3/* {
+		reverse_proxy 127.0.0.1:8943 {
+			header_up Host {upstream_hostport}
+		}
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
