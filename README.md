@@ -6,6 +6,22 @@ Java 21, Spring Boot 3.5, PostgreSQL, Kafka, S3-compatible object storage, Sprin
 
 **Showing this project to someone?** [DEMO.md](DEMO.md) explains the problem it solves and gives a step-by-step demo script (terminal, web app and code tour).
 
+## Live demo
+
+**<https://20-204-17-83.sslip.io>**: sign in with one click as the manager (`manager@demo.example.test`) or as a customer. There are no passwords; it's a mock identity provider and all data is synthetic.
+
+The demo runs on a VM that is stopped outside demos to save credit (it also shuts down every night at 23:00 IST), so the link may not answer. If it doesn't, run it locally (below) or ask me to start it.
+
+| | Where it runs |
+|---|---|
+| Host | Azure for Students, one `Standard_B2als_v2` VM (2 vCPU, 4 GiB), Ubuntu 24.04, Central India |
+| Backend | The same Docker Compose stack as locally: API, PostgreSQL, Kafka, RustFS, mock OAuth, Mailpit |
+| Frontend | Built with Vite and served by [Caddy](deploy/Caddyfile), which also proxies `/v1`, `/oauth` and `/s3` |
+| HTTPS | Let's Encrypt certificate from Caddy, on a free `sslip.io` hostname |
+| Exposure | Only ports 80 and 443 are public; every other service listens on `127.0.0.1` |
+
+[DEPLOY.md](DEPLOY.md) has the step-by-step setup, why a VM rather than a free PaaS tier, and how to redeploy.
+
 ## What it does
 
 - **Products and rating.** Managers publish versioned products (health and motor) as JSON: coverages, riders, a rating table and claim rules. A quote stores the product version it was rated against plus a step-by-step premium breakdown (for health: `base`, `age`, `members`, `region`, riders, `tax`; motor uses engine size, fuel, vehicle age and a no-claim bonus), so a quote can always be re-explained later.
@@ -205,7 +221,7 @@ Point it at other ports with `THELEDGER_API`, `THELEDGER_OAUTH` or `THELEDGER_ST
 
 ### Signing in
 
-The login screen asks for an identity and gets a token from the mock OAuth server (client-credentials grant, `client_id` = identity, no password or secret). The app shows whatever role `/v1/me` reports: `manager@demo.example.test` is a manager by default, and any other identity is a customer until a manager assigns a staff role on the Staff page. The token is kept in `sessionStorage` and dropped when it expires or the API answers 401. This sign-in only suits the local mock identity provider; a real deployment needs an authorization-code + PKCE login against a real identity provider.
+The login screen asks for an identity, or offers one-click buttons for the manager and a demo customer, and gets a token from the mock OAuth server (client-credentials grant, `client_id` = identity, no password or secret). The app shows whatever role `/v1/me` reports: `manager@demo.example.test` is a manager by default, and any other identity is a customer until a manager assigns a staff role on the Staff page. The token is kept in `sessionStorage` and dropped when it expires or the API answers 401. This sign-in only suits the local mock identity provider; a real deployment needs an authorization-code + PKCE login against a real identity provider.
 
 ### Pages
 
